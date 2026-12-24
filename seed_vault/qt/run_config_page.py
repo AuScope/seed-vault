@@ -10,6 +10,7 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QLabel, QPlainTextEdit, QSplitter, QVBoxLayout, QWidget
 
+from seed_vault.qt import theme
 from seed_vault.qt.widgets import Banner, LogView, button, hbox, mono_font
 from seed_vault.qt.workers import run_task_with_stop
 from seed_vault.service.seismoloader import run_main
@@ -60,7 +61,7 @@ class RunConfigPage(QWidget):
         self.cancel_btn = button("Cancel", self.cancel)
         self.cancel_btn.setEnabled(False)
         self.dirty_label = QLabel()
-        self.dirty_label.setStyleSheet("color: #a15c00;")
+        self.dirty_label.setStyleSheet(f"color: {theme.WARNING};")
         rl.addLayout(hbox(self.run_btn, self.cancel_btn, self.dirty_label, None,
                           button("Clear log", lambda: self.log.clear_log())))
         self.log = LogView()

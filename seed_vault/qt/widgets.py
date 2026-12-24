@@ -10,6 +10,8 @@ from PySide6.QtGui import QColor, QFont, QFontDatabase, QTextCursor
 from PySide6.QtWidgets import (QDateTimeEdit, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
                                QToolButton, QVBoxLayout, QWidget)
 
+from seed_vault.qt import theme
+
 
 def mono_font(point_size: int = 10) -> QFont:
     f = QFontDatabase.systemFont(QFontDatabase.FixedFont)
@@ -26,7 +28,6 @@ class LogView(QPlainTextEdit):
         self.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.setMaximumBlockCount(max_lines)
         self.setFont(mono_font())
-        self.setStyleSheet("QPlainTextEdit { background: #111; color: #e8e8e8; }")
         self._pending_cr = False
 
     def append_text(self, text: str):
@@ -55,12 +56,8 @@ class LogView(QPlainTextEdit):
 
 class Banner(QFrame):
     """Inline info / success / warning / error message with a close button."""
-    STYLES = {
-        "info": ("#e8f1fb", "#1c4f80"),
-        "success": ("#e6f4ea", "#1e6b34"),
-        "warning": ("#fff6e0", "#7a5200"),
-        "error": ("#fdecea", "#8a1c1c"),
-    }
+    # Colour of the left edge; the message itself is always black on white.
+    EDGES = {"info": theme.BORDER, "success": "#2e7d32", "warning": theme.WARNING, "error": theme.ERROR}
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -79,9 +76,8 @@ class Banner(QFrame):
         self.hide()
 
     def show_message(self, text: str, kind: str = "info"):
-        bg, fg = self.STYLES.get(kind, self.STYLES["info"])
-        self.setStyleSheet(f"Banner {{ background: {bg}; border: 1px solid {fg}; border-radius: 4px; }}"
-                           f"QLabel {{ color: {fg}; }}")
+        edge = self.EDGES.get(kind, theme.BORDER)
+        self.setStyleSheet(f"Banner {{ border: 1px solid {theme.BORDER}; border-left: 4px solid {edge}; }}")
         self.label.setText(text)
         self.show()
 
@@ -149,7 +145,7 @@ def button(text: str, slot=None, tooltip: str = None, primary: bool = False) -> 
         b.setToolTip(tooltip)
     if primary:
         b.setDefault(True)
-        b.setStyleSheet("QPushButton { font-weight: bold; }")
+        b.setProperty("primary", True)   # styled in theme.py
     return b
 
 

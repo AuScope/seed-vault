@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QFormLayout, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSplitter,
                                QVBoxLayout, QWidget)
 
+from seed_vault.qt import theme
 from seed_vault.models.config import SeismoLoaderSettings
 from seed_vault.qt.widgets import Banner, LogView, Section, UtcDateTimeEdit, button, hbox, to_py_datetime
 from seed_vault.qt.workers import run_task_with_stop
@@ -52,7 +53,7 @@ class ContinuousPage(QWidget):
         tr.addLayout(hbox(*[button(lbl, lambda _=False, k=key: self._preset(k))
                             for lbl, key in (("Last Month", "month"), ("Last Week", "week"), ("Last Day", "day"))]))
         self.date_error = QLabel("End time must be after start time.")
-        self.date_error.setStyleSheet("color: #b00020;")
+        self.date_error.setStyleSheet(f"color: {theme.ERROR};")
         self.date_error.hide()
         tr.addWidget(self.date_error)
         sl.addWidget(tr)

@@ -4,6 +4,7 @@ The main functions for SEED-vault, from original CLI-only version (Pickle 2024)
 """
 
 import os
+import shutil
 import sys
 import copy
 from time import sleep,time
@@ -26,7 +27,7 @@ from obspy.core.inventory import read_inventory,Inventory
 from obspy.core.event import read_events,Event,Catalog
 
 from obspy.clients.fdsn import Client  # noqa: F401 (re-exported)
-from seed_vault.service.fdsn_client import ErrorTally, classify_error, make_client
+from seed_vault.service.fdsn_client import DownloadCancelled, ErrorTally, classify_error, make_client
 from obspy.taup import TauPyModel
 from obspy.geodetics.base import locations2degrees,gps2dist_azimuth
 from obspy.clients.fdsn.header import URL_MAPPINGS, FDSNNoDataException
@@ -118,6 +119,17 @@ def read_config(config_file: str) -> CustomConfigParser:
             processed_config.set(section, processed_key, processed_value)
 
     return processed_config
+
+
+# Event windows of nearby stations may be lengthened by up to this many seconds (in total)
+# so that the stations can share one request.
+MAX_WINDOW_EXTENSION = 20.0
+
+# Requests for more than 5 stations are only sent in one go up to this window length (seconds).
+MAX_GROUPED_WINDOW = 7200.0
+
+# Errors of a combined request that asking station by station wouldn't fix
+NOT_STATION_SPECIFIC = ("204 No data", "429 Too many requests", "Connection error", "Cancelled")
 
 
 def event_origin(eq: Event):
@@ -293,37 +305,6 @@ def collect_requests(inv, time0, time1, days_per_request=3,
 
     return requests
 
-    # Process each network, station, and channel
-    for net in sub_inv:
-        for sta in net:
-            for cha in sta:
-                # Determine effective time range for this channel
-                channel_start = max(time0, cha.start_date if cha.start_date else time0)
-                channel_end = min(time1, cha.end_date if cha.end_date else time1)
-
-                if channel_start >= channel_end:
-                    continue
-
-                # Break into smaller requests based on days_per_request
-                current_start = channel_start
-                while current_start < channel_end:
-                    window_end = min(
-                        current_start + timedelta(days=days_per_request, microseconds=-1),
-                        channel_end
-                    )
-
-                    requests.append((
-                        net.code,
-                        sta.code,
-                        cha.location_code,
-                        cha.code,
-                        current_start.isoformat() + "Z",
-                        window_end.isoformat() + "Z"
-                    ))
-
-                    current_start = window_end + timedelta(microseconds=1)
-
-    return requests
 
 def get_p_s_times(eq, dist_deg, ttmodel):
     """
@@ -667,12 +648,8 @@ def collect_requests_event(
     for net in sub_inv:
         for sta in net:
             # Get station timing info
-            try:
-                sta_start = sta.start_date.timestamp
-                sta_end = sta.end_date.timestamp
-            except Exception:
-                sta_start = None
-                sta_end = None
+            sta_start = sta.start_date.timestamp if sta.start_date else None
+            sta_end = sta.end_date.timestamp if sta.end_date else None
 
             # Check for existing arrivals
             fetched_arrivals = db_manager.fetch_arrivals_distances(
@@ -742,6 +719,69 @@ def collect_requests_event(
                     ))
 
     return requests_per_eq, arrivals_per_eq, p_arrivals
+
+
+def _cluster_windows(windows, max_extension: float):
+    """Group windows that can share one common window.
+
+    ``windows`` is a list of (start, end, shortest, payload), where ``shortest`` is
+    the length of the shortest original window it stands for. Returns a list of
+    [start, end, shortest, payloads]; no original window in a group grows by more
+    than ``max_extension`` seconds in total.
+    """
+    clusters = []
+    for start, end, shortest, payload in sorted(windows, key=lambda w: (w[0], w[1])):
+        for c in clusters:
+            new_start, new_end, new_shortest = min(c[0], start), max(c[1], end), min(c[2], shortest)
+            if (new_end - new_start) - new_shortest <= max_extension:
+                c[0], c[1], c[2] = new_start, new_end, new_shortest
+                c[3].append(payload)
+                break
+        else:
+            clusters.append([start, end, shortest, [payload]])
+    return clusters
+
+
+def align_event_windows(
+    requests: List[Tuple[str, str, str, str, str, str]],
+    max_extension: float = MAX_WINDOW_EXTENSION
+) -> List[Tuple[str, str, str, str, str, str]]:
+    """
+    Widen similar event windows slightly so that they become identical.
+
+    Event windows follow each station's own P arrival, so neighbouring stations ask
+    for almost, but not exactly, the same times and combine_requests() cannot merge
+    them. Here windows of the same network, location and channels are replaced by one
+    common window whenever that lengthens each of them by at most ``max_extension``
+    seconds. Windows only ever grow, so nothing that was asked for is lost.
+
+    Args:
+        requests: Single-station, single-channel request tuples
+            (network, station, location, channel, start_time, end_time).
+        max_extension: Most seconds that may be added to any window, both ends together.
+
+    Returns:
+        The same requests with adjusted times, ready for combine_requests().
+    """
+    # First line up the channels of each station (leftover gaps can differ by milliseconds)
+    per_station = defaultdict(list)
+    for net, sta, loc, cha, t0, t1 in requests:
+        start, end = UTCDateTime(t0).timestamp, UTCDateTime(t1).timestamp
+        per_station[(net, sta, loc)].append((start, end, end - start, cha))
+
+    # ..then the stations that want the same location and channels
+    per_channels = defaultdict(list)
+    for (net, sta, loc), windows in per_station.items():
+        for start, end, shortest, chans in _cluster_windows(windows, max_extension):
+            per_channels[(net, loc, tuple(sorted(set(chans))))].append((start, end, shortest, sta))
+
+    aligned = []
+    for (net, loc, chans), windows in per_channels.items():
+        for start, end, _, stations in _cluster_windows(windows, max_extension):
+            t0, t1 = UTCDateTime(start).isoformat(), UTCDateTime(end).isoformat()
+            aligned.extend((net, sta, loc, cha, t0, t1) for sta in sorted(set(stations)) for cha in chans)
+    aligned.sort(key=lambda r: (r[4], r[0], r[1]))
+    return aligned
 
 
 def combine_requests(
@@ -840,6 +880,7 @@ def get_missing_from_request(db_manager, eq_id: str, requests: List[Tuple], st: 
         return {}
 
     result = {eq_id: {}}
+    totals = defaultdict(lambda: [0, []])   # station -> [channels requested, channels missing]
 
     # Build lookup set once for the stream, for speed
     trace_keys = {
@@ -857,7 +898,6 @@ def get_missing_from_request(db_manager, eq_id: str, requests: List[Tuple], st: 
 
         missing_channels = []
         total_combinations = 0
-        missing_combinations = 0
 
         # Check all combinations
         for location in locations:
@@ -883,18 +923,16 @@ def get_missing_from_request(db_manager, eq_id: str, requests: List[Tuple], st: 
                     )
 
                 if not found_match:
-                    missing_combinations += 1
                     missing_channels.append(
                         f"{net}.{sta}.{location}.{channel}"
                     )
 
-        # Determine value for this station
-        if missing_combinations == total_combinations:  # nothing returned
-            result[eq_id][station_key] = "ALL"
-        elif missing_combinations == 0:  # everything returned
-            result[eq_id][station_key] = []
-        else:  # partial return
-            result[eq_id][station_key] = missing_channels
+        # A station usually has one request per channel, so add up all of its requests
+        totals[station_key][0] += total_combinations
+        totals[station_key][1].extend(missing_channels)
+
+    for station_key, (total, missing) in totals.items():
+        result[eq_id][station_key] = "ALL" if len(missing) == total else missing
 
     return result
 
@@ -1098,18 +1136,20 @@ def client_for_station(waveform_clients: Dict[str, Client], network: str, statio
 
 
 def build_waveform_clients(settings: SeismoLoaderSettings, open_client: Client,
-                           requested_networks, stop_event=None) -> Dict[str, Client]:
+                           requested_networks, stop_event=None,
+                           existing: Optional[Dict[str, Client]] = None) -> Dict[str, Client]:
     """Open client plus one authenticated client per credential, keyed by its full code.
 
     Credentials may be network-level ("NN") or station-level ("NN.STA"); each gets
     its own client, so two station-level logins in one network no longer overwrite
-    each other.
+    each other. Clients in ``existing`` (from an earlier call) are reused instead of
+    logging in again.
     """
-    clients = {'open': open_client}
+    clients = {**(existing or {}), 'open': open_client}
     requested = {n.upper() for n in requested_networks}
     for cred in settings.auths or []:
         code = cred.nslc_code.strip().upper()
-        if code.split('.')[0] not in requested:
+        if code in clients or code.split('.')[0] not in requested:
             continue
         try:
             clients[code] = make_client(settings.waveform.client, user=cred.username, password=cred.password)
@@ -1117,6 +1157,22 @@ def build_waveform_clients(settings: SeismoLoaderSettings, open_client: Client,
         except Exception as e:
             print(f"Issue creating client for {code} (user {cred.username}):\n {str(e)}")
     return clients
+
+
+def write_mseed(st: Stream, path: str, **kwargs) -> None:
+    """Write miniSEED via a temporary file, so an interrupted write (e.g. ctrl-C)
+    can't leave a truncated file in place of the existing one."""
+    path = os.path.realpath(path)   # keep symlinked files as links
+    tmp = f"{path}.tmp"
+    try:
+        st.write(tmp, format="MSEED", **kwargs)
+        if os.path.exists(path):
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
 
 
 def archive_request(
@@ -1183,23 +1239,44 @@ def archive_request(
         if 'minimumlength' in wc.services['dataselect'].keys():
             kwargs['minimumlength'] = 3.0
 
-        # Handle long station lists, or stations needing different credentials
-        if len(request[1]) > 24 or not single_client:
-            st = Stream()
+        def fetch_each_station():
+            out = Stream()
             for s in stations:
                 try:
-                    st += clients_for[s].get_waveforms(
+                    out += clients_for[s].get_waveforms(
                         station=s,
                         **{k: v for k, v in kwargs.items() if k != 'station'}
                     )
+                except DownloadCancelled:
+                    raise
                 except Exception as e:
                     label = error_tally.record(e, s) if error_tally is not None else classify_error(e)
                     if label == "204 No data":
                         print(f"\n        No data for station {s}")
                     else:
                         print(f"      ! [{label}]" + format_error(s, e))
+            return out
+
+        # Ask station by station if they need different credentials, or if many stations
+        # over a long window would make a single response too large to handle.
+        too_large = len(stations) > 5 and t1 - t0 > MAX_GROUPED_WINDOW
+        if too_large or not single_client:
+            st = fetch_each_station()
         else:
-            st = wc.get_waveforms(**kwargs)
+            try:
+                st = wc.get_waveforms(**kwargs)
+            except Exception as e:
+                # One bad station (restricted, broken..) must not cost us the whole group
+                label = classify_error(e)
+                if len(stations) == 1 or label in NOT_STATION_SPECIFIC:
+                    raise
+                print(f"      ! [{label}] for the combined request, trying each station separately...")
+                st = fetch_each_station()
+            else:
+                returned = {tr.stats.station for tr in st}
+                absent = [s for s in stations if s not in returned]
+                if st and absent:
+                    print(f"      ~ No data available for {','.join(absent)}")
 
         # Log download statistics
         download_time = time() - time0
@@ -1283,14 +1360,14 @@ def archive_request(
         if existing_st:
             try:
                 # Try STEIM2 compression first
-                existing_st.write(full_path, format="MSEED", encoding='STEIM2')
+                write_mseed(existing_st, full_path, encoding='STEIM2')
                 to_insert_db.extend(stream_to_db_elements(existing_st))
             except Exception as e:
                 if "Wrong dtype" in str(e):
                     # Fall back to uncompressed format
                     print("Data type not compatible with STEIM2, attempting uncompressed format...")
                     try:
-                        existing_st.write(full_path, format="MSEED")
+                        write_mseed(existing_st, full_path)
                         to_insert_db.extend(stream_to_db_elements(existing_st))
                     except Exception as e:
                         print(f"Failed to write uncompressed MSEED to {full_path}:\n{e}")
@@ -2100,6 +2177,7 @@ def run_event(
 
     all_event_traces = []
     all_missing = {}
+    waveform_clients = {}
     station_intervals = station_activity_intervals(settings.station.selected_invs)
 
     # Hardwire a sanity limit for GUI plotting
@@ -2183,7 +2261,8 @@ def run_event(
         # Download new data if needed
         if pruned_requests:
             try:
-                combined_requests = combine_requests(pruned_requests, max_stations_per_day=25)
+                combined_requests = combine_requests(align_event_windows(pruned_requests),
+                                                     max_stations_per_day=25)
             except Exception as e:
                 print(f"Issue with run_event > combine_requests:\n{e}")
                 combined_requests = []
@@ -2194,10 +2273,15 @@ def run_event(
 
             # Setup authenticated clients
             waveform_clients = build_waveform_clients(
-                settings, waveform_client, [req[0] for req in combined_requests], stop_event=stop_event)
+                settings, waveform_client, [req[0] for req in combined_requests], stop_event=stop_event,
+                existing=waveform_clients)
 
             # Process requests
             for request in combined_requests:
+
+                # Finish up this event; the check at the top of the loop then ends the run
+                if stop_event and stop_event.is_set():
+                    break
 
                 print(f"  Requesting: {request}")
                 try:
@@ -2229,7 +2313,8 @@ def run_event(
                         arrivals = db_manager.fetch_arrivals_distances(
                             event_cache_key(eq),
                             request[0].upper(), # network
-                            request[1].upper()  # station
+                            request[1].upper(), # station
+                            model=settings.event.model
                             )
 
                         if arrivals:
@@ -2305,7 +2390,8 @@ def run_main(
             If provided and set, the function will terminate gracefully at the next safe point.
 
     Returns:
-        The result from run_continuous or run_event, or None if cancelled.
+        True if the run went ahead, False/None if there was nothing to do or it was
+        cancelled before starting.
 
     Example:
         >>> # Using settings object
@@ -2350,6 +2436,6 @@ def run_main(
         # Keep 'missing' dict if wanted to report on it (TODO?), but unlikely to be that useful
         run_event_result = run_event(settings, stop_event, return_streams=False)
         if run_event_result is not None:
-            event_traces, missing = run_event_result
+            return True
 
     return None

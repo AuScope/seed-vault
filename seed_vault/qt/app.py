@@ -21,6 +21,7 @@ import PySide6.QtWebEngineWidgets  # noqa: E402,F401  (must be imported before Q
 from PySide6.QtWidgets import (QApplication, QFrame, QMainWindow, QTabBar, QVBoxLayout,  # noqa: E402
                                QMessageBox, QStackedWidget, QWidget)
 
+from seed_vault.qt.theme import apply_theme  # noqa: E402
 from seed_vault.qt.workers import Task, install_stream_router  # noqa: E402
 
 APP_NAME = "SEED Vault"
@@ -50,8 +51,6 @@ class MainWindow(QMainWindow):
         self.nav.setDocumentMode(True)
         self.nav.setExpanding(False)
         self.nav.setDrawBase(False)
-        self.nav.setStyleSheet("QTabBar::tab { padding: 6px 16px; font-size: 13px; }"
-                               "QTabBar::tab:selected { font-weight: bold; }")
         for icon, name in self.PAGES:
             self.nav.addTab(f"{icon}  {name}")
         lay.addWidget(self.nav)
@@ -151,6 +150,7 @@ def main(argv=None) -> int:
     install_stream_router()
     app = QApplication.instance() or QApplication(argv)
     app.setApplicationDisplayName(APP_NAME)
+    apply_theme(app)
     win = MainWindow()
     win.show()
     rc = app.exec()

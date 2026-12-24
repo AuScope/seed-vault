@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleS
                                QProgressBar, QScrollArea, QSplitter, QTableView,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from seed_vault.qt import theme
 from seed_vault.enums.config import GeoConstraintType, Levels
 from seed_vault.enums.ui import Steps
 from seed_vault.models.common import CircleArea, RectangleArea
@@ -142,7 +143,6 @@ class SearchPanel(QWidget):
                       f"Click a marker to toggle its selection." +
                       (" Marker size reflects magnitude." if self.step == Steps.EVENT else ""))
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: #666;")
         map_box = QWidget()
         ml = QVBoxLayout(map_box)
         ml.setContentsMargins(0, 0, 0, 0)
@@ -167,7 +167,7 @@ class SearchPanel(QWidget):
         form.addRow("Client:", self.client_combo)
         self.client_warning = QLabel()
         self.client_warning.setWordWrap(True)
-        self.client_warning.setStyleSheet("color: #a15c00;")
+        self.client_warning.setStyleSheet(f"color: {theme.WARNING};")
         self.client_warning.hide()
         form.addRow(self.client_warning)
 
@@ -182,7 +182,7 @@ class SearchPanel(QWidget):
         form.addRow("Start (UTC):", self.start_edit)
         form.addRow("End (UTC):", self.end_edit)
         self.date_error = QLabel("End must be after start.")
-        self.date_error.setStyleSheet("color: #b00020;")
+        self.date_error.setStyleSheet(f"color: {theme.ERROR};")
         self.date_error.hide()
         form.addRow(self.date_error)
 
@@ -242,7 +242,7 @@ class SearchPanel(QWidget):
         sec.addWidget(self.circ_table)
         self.area_msg = QLabel()
         self.area_msg.setWordWrap(True)
-        self.area_msg.setStyleSheet("color: #b00020;")
+        self.area_msg.setStyleSheet(f"color: {theme.ERROR};")
         sec.addWidget(self.area_msg)
         sec.addLayout(hbox(button("Add rectangle", lambda: self._add_area_row(self.rect_table, [-10, 10, 170, 190])),
                            button("Add circle", lambda: self._add_area_row(self.circ_table, [0, 180, 0, 10]))))

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QAbstractScrollArea, QApplication, QButtonGroup, 
                                QHBoxLayout, QLabel, QLineEdit, QRadioButton, QScrollArea, QSpinBox, QSplitter,
                                QTableView, QTabWidget, QVBoxLayout, QWidget)
 
+from seed_vault.qt import theme
 from seed_vault.models.config import SeismoLoaderSettings
 from seed_vault.qt.waveform_plot import TraceProcessor, plot_traces
 from seed_vault.qt.widgets import Banner, DataFrameModel, LogView, Section, button, hbox
@@ -120,7 +121,7 @@ class WaveformPage(QWidget):
         f.addRow("Client:", self.client_combo)
         self.client_warning = QLabel()
         self.client_warning.setWordWrap(True)
-        self.client_warning.setStyleSheet("color: #a15c00;")
+        self.client_warning.setStyleSheet(f"color: {theme.WARNING};")
         self.client_warning.hide()
         f.addRow(self.client_warning)
         f.addRow(QLabel("<b>Download preferences</b>"))
@@ -135,7 +136,7 @@ class WaveformPage(QWidget):
         f.addRow("Channel priority:", hbox(self.channel_pref, None))
         f.addRow("Location priority:", hbox(self.location_pref, None))
         self.pref_error = QLabel()
-        self.pref_error.setStyleSheet("color: #b00020;")
+        self.pref_error.setStyleSheet(f"color: {theme.ERROR};")
         self.pref_error.setWordWrap(True)
         self.pref_error.hide()
         f.addRow(self.pref_error)
@@ -239,9 +240,9 @@ class WaveformPage(QWidget):
         self._building = True
         s = self.settings
         self.min_radius.setValue(s.event.min_radius or 0.0)
-        self.max_radius.setValue(s.event.max_radius or 90.0)
-        self.before_p.setValue(int(s.event.before_p_sec or 20))
-        self.after_p.setValue(int(s.event.after_p_sec or 100))
+        self.max_radius.setValue(90.0 if s.event.max_radius is None else s.event.max_radius)
+        self.before_p.setValue(int(20 if s.event.before_p_sec is None else s.event.before_p_sec))
+        self.after_p.setValue(int(100 if s.event.after_p_sec is None else s.event.after_p_sec))
         clients = list(s.client_url_mapping.get_clients())
         self.client_combo.clear()
         self.client_combo.addItems(clients)
@@ -262,17 +263,16 @@ class WaveformPage(QWidget):
         s.waveform.force_redownload = self.force_redownload.isChecked()
         errors = []
         cp = self.channel_pref.text().replace(" ", "").upper()
-        if cp:
-            if all(len(c) == 2 for c in cp.split(",")):
-                s.waveform.channel_pref = cp
-            else:
-                errors.append("Invalid channel priority: each code must be 2 characters (e.g. HH,BH,EH).")
+        # An empty field means "no priority", so it has to clear any earlier value
+        if all(len(c) in (2, 3) for c in cp.split(",")) or not cp:
+            s.waveform.channel_pref = cp
+        else:
+            errors.append("Invalid channel priority: use codes such as HH,BH,EH or patterns such as HH?,BH1.")
         lp = self.location_pref.text().replace(" ", "")
-        if lp:
-            if all(len(c) <= 2 for c in lp.split(",")):
-                s.waveform.location_pref = lp
-            else:
-                errors.append("Invalid location priority: each code must be 0–2 characters (e.g. 00,--,10).")
+        if all(len(c) <= 2 for c in lp.split(",")):
+            s.waveform.location_pref = lp
+        else:
+            errors.append("Invalid location priority: each code must be 0–2 characters (e.g. 00,--,10).")
         self.pref_error.setText("<br>".join(errors))
         self.pref_error.setVisible(bool(errors))
         return not errors

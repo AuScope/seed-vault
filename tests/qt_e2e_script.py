@@ -19,6 +19,7 @@ import seed_vault.qt.waveform_page as wp
 import seed_vault.qt.continuous_page as cp
 import seed_vault.qt.run_config_page as rcp
 from seed_vault.qt.app import MainWindow
+from seed_vault.qt.theme import apply_theme
 from seed_vault.qt.workers import install_stream_router
 
 CAT = read_events(); INV = read_inventory()
@@ -56,6 +57,7 @@ wp.check_client_services = sp.check_client_services
 QCoreApplication.setOrganizationName("AuScope-test"); QCoreApplication.setApplicationName("SEED Vault test")
 install_stream_router()
 app = QApplication(sys.argv)
+apply_theme(app)
 
 def wait(ms=300, until=None, timeout=10):
     t0 = time.time()

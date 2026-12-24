@@ -7,6 +7,7 @@ from typing import List, Optional
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QComboBox, QLabel, QStackedWidget, QVBoxLayout, QWidget
 
+from seed_vault.qt import theme
 from seed_vault.enums.config import WorkflowType
 from seed_vault.enums.ui import Steps
 from seed_vault.qt.continuous_page import ContinuousPage
@@ -50,7 +51,6 @@ class WorkflowPage(QWidget):
         self.title.setAlignment(Qt.AlignCenter)
         self.title.setStyleSheet("font-size: 16px; font-weight: bold;")
         self.step_label = QLabel()
-        self.step_label.setStyleSheet("color: #666;")
         fl.addLayout(hbox(self.prev_btn, None, self.title, None, self.step_label, self.next_btn))
         self.flow_banner = Banner()
         fl.addWidget(self.flow_banner)
@@ -77,7 +77,7 @@ class WorkflowPage(QWidget):
         lay.addLayout(hbox(self.flow_combo, self.start_btn, None))
         self.description = QLabel()
         self.description.setWordWrap(True)
-        self.description.setStyleSheet("background: #e8f1fb; color: #1c4f80; padding: 10px; border-radius: 4px;")
+        self.description.setStyleSheet(f"border: 1px solid {theme.BORDER}; padding: 10px;")
         lay.addWidget(self.description)
         links = "".join(f'<li><a href="{u}">{n}</a></li>' for n, u in DOC_LINKS.items())
         docs = QLabel(f"For further information please see the documentation:<ul>{links}</ul>")
