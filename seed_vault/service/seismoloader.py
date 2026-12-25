@@ -1330,8 +1330,15 @@ def archive_request(
 
             current_time = next_day
 
+    # Record each file as soon as it is written: if the run is cancelled or killed part
+    # way through a request, the files already on disk are in the database too.
+    def add_to_database(written: Stream):
+        try:
+            db_manager.bulk_insert_archive_data(stream_to_db_elements(written))
+        except Exception as e:
+            print("! Error with bulk_insert_archive_data:", e)
+
     # Process each day's data
-    to_insert_db = []
     for (year, doy, net, sta, loc, cha), day_stream in traces_by_day.items():
         full_sds_path = os.path.join(sds_path, str(year), net, sta, f"{cha}.D")
         filename = f"{net}.{sta}.{loc}.{cha}.D.{year}.{doy:03d}"
@@ -1361,24 +1368,18 @@ def archive_request(
             try:
                 # Try STEIM2 compression first
                 write_mseed(existing_st, full_path, encoding='STEIM2')
-                to_insert_db.extend(stream_to_db_elements(existing_st))
+                add_to_database(existing_st)
             except Exception as e:
                 if "Wrong dtype" in str(e):
                     # Fall back to uncompressed format
                     print("Data type not compatible with STEIM2, attempting uncompressed format...")
                     try:
                         write_mseed(existing_st, full_path)
-                        to_insert_db.extend(stream_to_db_elements(existing_st))
+                        add_to_database(existing_st)
                     except Exception as e:
                         print(f"Failed to write uncompressed MSEED to {full_path}:\n{e}")
                 else:
                     print(f"Failed to write {full_path}:\n{e}")
-
-    # Update database
-    try:
-        num_inserted = db_manager.bulk_insert_archive_data(to_insert_db)
-    except Exception as e:
-        print("! Error with bulk_insert_archive_data:", e)
 
 
 # MAIN RUN FUNCTIONS
@@ -2423,19 +2424,29 @@ def run_main(
         print("Run cancelled!")
         return None
 
-    # Process continuous data
-    if download_type == DownloadType.CONTINUOUS:
-        settings.station.selected_invs = get_stations(settings)
-        return run_continuous(settings, stop_event)
+    try:
+        # Process continuous data
+        if download_type == DownloadType.CONTINUOUS:
+            settings.station.selected_invs = get_stations(settings)
+            return run_continuous(settings, stop_event)
 
-    # Process event-based data
-    if download_type == DownloadType.EVENT:
-        settings.event.selected_catalogs = get_events(settings)
-        settings.station.selected_invs = get_stations(settings)
-        # for CLI mode, set return_streams = False as a waste of memory.
-        # Keep 'missing' dict if wanted to report on it (TODO?), but unlikely to be that useful
-        run_event_result = run_event(settings, stop_event, return_streams=False)
-        if run_event_result is not None:
-            return True
+        # Process event-based data
+        if download_type == DownloadType.EVENT:
+            settings.event.selected_catalogs = get_events(settings)
+            settings.station.selected_invs = get_stations(settings)
+            # for CLI mode, set return_streams = False as a waste of memory.
+            # Keep 'missing' dict if wanted to report on it (TODO?), but unlikely to be that useful
+            run_event_result = run_event(settings, stop_event, return_streams=False)
+            if run_event_result is not None:
+                return True
+
+    except KeyboardInterrupt:
+        # Files are recorded as they are written, so only the usual tidy-up is left to do
+        print("\nAborted. Updating the database before exiting...")
+        try:
+            db_manager.join_continuous_segments(settings.processing.gap_tolerance)
+        except Exception as e:
+            print(f"! Error with join_continuous_segments:\n{e}")
+        raise
 
     return None

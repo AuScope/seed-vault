@@ -256,7 +256,7 @@ def get_sds_filenames(
         ...     "/data/seismic"
         ... )
     """
-    current_time = time_start
+    current_time = UTCDateTime(time_start.date)   # whole days, or a window crossing midnight misses its last file
     filenames = []
     
     while current_time <= time_end.date:
