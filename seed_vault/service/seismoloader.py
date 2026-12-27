@@ -125,6 +125,11 @@ def read_config(config_file: str) -> CustomConfigParser:
 # so that the stations can share one request.
 MAX_WINDOW_EXTENSION = 20.0
 
+# When a window is already mostly in the archive, leftover pieces up to this long (seconds)
+# count as close enough and aren't downloaded. Capped at 1% of the window, so that short
+# windows don't lose a noticeable part.
+MAX_IGNORED_GAP = 10.0
+
 # Requests for more than 5 stations are only sent in one go up to this window length (seconds).
 MAX_GROUPED_WINDOW = 7200.0
 
@@ -956,6 +961,8 @@ def prune_requests(
         sds_path: Root path of the SDS archive.
         min_request_window: Minimum time window in seconds to keep a request.
             Requests shorter than this are discarded. Default is 3 seconds.
+            Where part of a window is archived already, leftovers of up to
+            MAX_IGNORED_GAP seconds (at most 1% of the window) are ignored too.
 
     Returns:
         List of pruned request tuples, sorted by start time, network, and station.
@@ -970,6 +977,9 @@ def prune_requests(
     """
     if not requests:
         return []
+
+    def ignorable_gap(start, end):
+        return max(min_request_window, min(MAX_IGNORED_GAP, 0.01 * (end - start)))
 
     # Group requests by network for batch processing
     requests_by_network = {}
@@ -1046,7 +1056,8 @@ def prune_requests(
                                     merged_intervals.append(interval)
 
                         for merged_start, merged_end in merged_intervals:
-                            if merged_start <= start_time and merged_end >= end_time:
+                            slack = ignorable_gap(start_time, end_time)
+                            if merged_start - start_time <= slack and end_time - merged_end <= slack:
                                 need_to_check_files = False
                                 break
 
@@ -1102,24 +1113,20 @@ def prune_requests(
                         if current_time < end_time:
                             gaps.append((current_time, end_time))
 
-                        # Generate requests: consolidate if too many gaps
+                        # Close enough: don't bother with small leftovers
+                        slack = ignorable_gap(start_time, end_time)
+                        gaps = [(a, b) for a, b in gaps if b - a > slack]
+
+                        # Too many gaps: request the full range once
                         if len(gaps) > 4:
-                            # Too many, request the full range once
-                            if end_time - start_time >= min_request_window:
-                                pruned_requests.append((
-                                    req_network, station, location, channel,
-                                    start_time.isoformat(),
-                                    end_time.isoformat()
-                                ))
-                        else:
-                            # Re-request each individually
-                            for gap_start, gap_end in gaps:
-                                if gap_end - gap_start >= min_request_window:
-                                    pruned_requests.append((
-                                        req_network, station, location, channel,
-                                        gap_start.isoformat(),
-                                        gap_end.isoformat()
-                                    ))
+                            gaps = [(start_time, end_time)]
+
+                        for gap_start, gap_end in gaps:
+                            pruned_requests.append((
+                                req_network, station, location, channel,
+                                gap_start.isoformat(),
+                                gap_end.isoformat()
+                            ))
                 else:
                     pruned_requests.append(req)
 
@@ -1281,7 +1288,7 @@ def archive_request(
         # Log download statistics
         download_time = time() - time0
         download_size = sum(tr.data.nbytes for tr in st) / 1024**2  # MB
-        if download_size > 0.001:
+        if any(len(tr.data) > 1 for tr in st):
             print(f"      > Downloaded {download_size:.3f} MB @ {download_size/download_time:.2f} MB/s")
         else:
             print(f"      ! Data missing on the server, presumably a gap...")

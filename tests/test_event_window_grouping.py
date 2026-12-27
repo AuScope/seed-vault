@@ -73,3 +73,17 @@ def test_missing_report_covers_every_channel():
     got = sl.get_missing_from_request(db, "ev", [req("AAA", 0, cha=c) for c in ("BHE", "BHN", "BHZ")]
                                       + [req("BBB", 0)], st)
     assert got == {"ev": {"XX.AAA": ["XX.AAA..BHE", "XX.AAA..BHN"], "XX.BBB": "ALL"}}
+
+
+@pytest.mark.parametrize("length, shift, n_left", [
+    (1100, 4.8, 0),     # arrival moved a little since the first download: close enough
+    (1100, 15, 1),      # a real piece is missing
+    (120, 4.8, 1),      # 4.8 s matters in a short window
+])
+def test_small_leftovers_are_not_downloaded_again(tmp_path, length, shift, n_left):
+    db, sds = sl.DatabaseManager(str(tmp_path / "db.sqlite")), str(tmp_path / "SDS")
+    sl.archive_request(req("AAA", 0, length), {"open": FakeServer()}, sds, db)
+    left = sl.prune_requests([req("AAA", shift, length)], db, sds)
+    assert len(left) == n_left
+    # data that isn't there at all is always requested
+    assert len(sl.prune_requests([req("BBB", 0, 8)], db, sds)) == 1
